@@ -179,7 +179,7 @@ jobs:
             --keystore fas.jks \
             --keystore-password "12345678" \
             --keystore-entry-alias "fas" \
-            --keystore-entry-password "fas" \
+            --keystore-entry-password "12345678" \
             youtube.apk \
             --out youtube-20.26.46-patched.apk
 
