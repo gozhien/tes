@@ -177,7 +177,7 @@ jobs:
             --continue-on-error \
             --disable "Custom branding" \
             --keystore fas.jks \
-            --keystore-password "fas" \
+            --keystore-password "12345678" \
             --keystore-entry-alias "fas" \
             --keystore-entry-password "fas" \
             youtube.apk \
