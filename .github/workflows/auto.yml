@@ -1,0 +1,200 @@
+name: Auto Run Patch YouTube v20.26.46 (Release with Changelog)
+
+on:
+  schedule:
+    # Berjalan otomatis setiap hari pada pukul 16:00 UTC (23:00 WIB)
+    - cron: '0 16 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Paksa jalankan patching dan rilis meskipun versi sudah ada?'
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  check-update:
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run }}
+      mpp_tag: ${{ steps.check.outputs.mpp_tag }}
+      patches_url: ${{ steps.check.outputs.patches_url }}
+    steps:
+      - name: Check Morphe Release
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Ambil rilis terbaru dari repo Morphe dengan autentikasi token
+          HTTP_RES=$(curl -sSL -w "\n%{http_code}" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/MorpheApp/morphe-patches/releases/latest")
+          
+          HTTP_CODE=$(echo "$HTTP_RES" | tail -n1)
+          RESPONSE=$(echo "$HTTP_RES" | sed '$d')
+
+          if [ "$HTTP_CODE" -ne 200 ]; then
+            echo "Error: GitHub API (morphe-patches) mengembalikan HTTP $HTTP_CODE"
+            echo "$RESPONSE"
+            exit 1
+          fi
+
+          MPP_TAG=$(echo "$RESPONSE" | jq -r '.tag_name')
+          
+          if [ -z "$MPP_TAG" ] || [ "$MPP_TAG" = "null" ]; then
+            echo "Error: Gagal mengambil tag rilis dari Morphe."
+            exit 1
+          fi
+          
+          TARGET_TAG="patch-${MPP_TAG}"
+          echo "Tag Morphe terbaru: $MPP_TAG"
+          echo "Mengecek keberadaan rilis lokal dengan tag: $TARGET_TAG"
+          
+          # Cek apakah tag rilis tersebut sudah ada di repo Anda sendiri
+          HTTP_STATUS=$(curl -sL -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/releases/tags/${TARGET_TAG}")
+          
+          # Jika rilis sudah ada (HTTP 200) dan input 'force' tidak dicentang/true
+          if [ "$HTTP_STATUS" -eq 200 ] && [ "${{ inputs.force }}" != "true" ]; then
+            echo "Rilis ${TARGET_TAG} sudah ada di repository Anda. Melewati proses patching."
+            echo "should_run=false" >> $GITHUB_OUTPUT
+          else
+            echo "Rilis baru terdeteksi atau dijalankan secara paksa. Memulai proses..."
+            PATCHES_URL=$(echo "$RESPONSE" | jq -r '.assets[]? | select(.name | endswith(".mpp")) | .browser_download_url' | head -1)
+            
+            if [ -z "$PATCHES_URL" ] || [ "$PATCHES_URL" = "null" ]; then
+              echo "Error: File .mpp tidak ditemukan pada rilis $MPP_TAG."
+              exit 1
+            fi
+
+            echo "should_run=true" >> $GITHUB_OUTPUT
+            echo "mpp_tag=${MPP_TAG}" >> $GITHUB_OUTPUT
+            echo "patches_url=${PATCHES_URL}" >> $GITHUB_OUTPUT
+          fi
+
+  patch-youtube:
+    needs: check-update
+    # Hanya berjalan jika job 'check-update' mendeteksi ada pembaruan baru atau 'force' bernilai true
+    if: needs.check-update.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write 
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+      
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+      
+      - name: Install gdown
+        run: pip install gdown
+      
+      - name: Download Patches & Fetch Changelog
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p tools patches
+          # Download file MPP dari URL yang didapat pada tahap pengecekan
+          wget -O patches/patches.mpp "${{ needs.check-update.outputs.patches_url }}"
+          
+          # Mengambil changelog spesifik untuk tag rilis tersebut dengan token
+          HTTP_RES=$(curl -sSL -w "\n%{http_code}" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/MorpheApp/morphe-patches/releases/tags/${{ needs.check-update.outputs.mpp_tag }}")
+          
+          HTTP_CODE=$(echo "$HTTP_RES" | tail -n1)
+          RESPONSE=$(echo "$HTTP_RES" | sed '$d')
+
+          if [ "$HTTP_CODE" -ne 200 ]; then
+            echo "Error: Gagal mengambil changelog (HTTP $HTTP_CODE)"
+            echo "$RESPONSE"
+            exit 1
+          fi
+
+          MPP_BODY=$(echo "$RESPONSE" | jq -r '.body // ""')
+          
+          # Simpan ke file changelog.txt
+          echo "$MPP_BODY" > changelog.txt
+      
+      - name: Download morphe-cli
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p tools
+          HTTP_RES=$(curl -sSL -w "\n%{http_code}" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/MorpheApp/morphe-desktop/releases/latest")
+          
+          HTTP_CODE=$(echo "$HTTP_RES" | tail -n1)
+          RESPONSE=$(echo "$HTTP_RES" | sed '$d')
+
+          if [ "$HTTP_CODE" -ne 200 ]; then
+            echo "Error: GitHub API (morphe-desktop) mengembalikan HTTP $HTTP_CODE"
+            echo "$RESPONSE"
+            exit 1
+          fi
+
+          CLI_URL=$(echo "$RESPONSE" | jq -r '.assets[]? | select(.name | endswith(".jar")) | .browser_download_url' | head -1)
+          
+          if [ -z "$CLI_URL" ] || [ "$CLI_URL" = "null" ]; then
+            echo "Error: Gagal mendapatkan URL download untuk morphe-cli.jar"
+            exit 1
+          fi
+          
+          echo "Downloading morphe-cli dari: $CLI_URL"
+          wget -O tools/morphe-cli.jar "$CLI_URL"
+
+      - name: Download YouTube APK
+        run: |
+          gdown "1vAdIKRRV6vU3HeqHzN5YtaM_izxpneoh" -O youtube.apk --quiet
+      
+      - name: Verify Keystore
+        run: |
+          if [ ! -f "fas.jks" ]; then
+            echo "Error: File fas.jks tidak ditemukan di root repository!"
+            exit 1
+          fi
+          echo "File fas.jks ditemukan di root repository."
+      
+      - name: Patch YouTube
+        run: |
+          java -jar tools/morphe-cli.jar patch \
+            --patches patches/patches.mpp \
+            --striplibs armeabi-v7a \
+            --continue-on-error \
+            --disable "Custom branding" \
+            --keystore fas.jks \
+            --keystore-password "fas" \
+            --keystore-entry-alias "fas" \
+            --keystore-entry-password "fas" \
+            youtube.apk \
+            --out youtube-20.26.46-patched.apk
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: "patch-${{ needs.check-update.outputs.mpp_tag }}"
+          name: "YouTube v20.26.46 (MPP ${{ needs.check-update.outputs.mpp_tag }})"
+          body_path: changelog.txt
+          files: youtube-20.26.46-patched.apk
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cleanup
+        if: always()
+        run: rm -f *.apk *.keystore changelog.txt
