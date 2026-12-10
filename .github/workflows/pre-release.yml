@@ -1,0 +1,167 @@
+name: Manual Run Patch YouTube v20.26.46 (Pre-release MPP)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check-update:
+    runs-on: ubuntu-latest
+    outputs:
+      mpp_tag: ${{ steps.check.outputs.mpp_tag }}
+      patches_url: ${{ steps.check.outputs.patches_url }}
+    steps:
+      - name: Check Morphe Pre-release
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Ambil daftar rilis dari repo Morphe (termasuk pre-rilis) dengan autentikasi token
+          HTTP_RES=$(curl -sSL -w "\n%{http_code}" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/MorpheApp/morphe-patches/releases?per_page=20")
+          
+          HTTP_CODE=$(echo "$HTTP_RES" | tail -n1)
+          RESPONSE=$(echo "$HTTP_RES" | sed '$d')
+
+          if [ "$HTTP_CODE" -ne 200 ]; then
+            echo "Error: GitHub API (morphe-patches) mengembalikan HTTP $HTTP_CODE"
+            echo "$RESPONSE"
+            exit 1
+          fi
+
+          # Filter untuk mengambil pre-rilis terbaru (bukan draft)
+          LATEST_PRERELEASE=$(echo "$RESPONSE" | jq '[.[] | select(.prerelease == true and .draft == false)][0]')
+
+          if [ -z "$LATEST_PRERELEASE" ] || [ "$LATEST_PRERELEASE" = "null" ]; then
+            echo "Error: Tidak ada pre-rilis yang ditemukan pada repo Morphe."
+            exit 1
+          fi
+
+          MPP_TAG=$(echo "$LATEST_PRERELEASE" | jq -r '.tag_name')
+          
+          if [ -z "$MPP_TAG" ] || [ "$MPP_TAG" = "null" ]; then
+            echo "Error: Gagal mengambil tag pre-rilis dari Morphe."
+            exit 1
+          fi
+
+          PATCHES_URL=$(echo "$LATEST_PRERELEASE" | jq -r '.assets[]? | select(.name | endswith(".mpp")) | .browser_download_url' | head -1)
+          
+          if [ -z "$PATCHES_URL" ] || [ "$PATCHES_URL" = "null" ]; then
+            echo "Error: File .mpp tidak ditemukan pada pre-rilis $MPP_TAG."
+            exit 1
+          fi
+
+          echo "Tag pre-rilis Morphe terbaru: $MPP_TAG"
+          echo "mpp_tag=${MPP_TAG}" >> $GITHUB_OUTPUT
+          echo "patches_url=${PATCHES_URL}" >> $GITHUB_OUTPUT
+
+  patch-youtube:
+    needs: check-update
+    runs-on: ubuntu-latest
+    
+    steps:
+      - uses: actions/checkout@v4
+      
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+      
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+      
+      - name: Install gdown
+        run: pip install gdown
+      
+      - name: Download Patches & Show Changelog
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p tools patches
+          # Download file MPP dari URL yang didapat pada tahap pengecekan
+          wget -O patches/patches.mpp "${{ needs.check-update.outputs.patches_url }}"
+          
+          # Mengambil changelog spesifik untuk tag pre-rilis tersebut dan menampilkannya di Summary
+          HTTP_RES=$(curl -sSL -w "\n%{http_code}" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/MorpheApp/morphe-patches/releases/tags/${{ needs.check-update.outputs.mpp_tag }}")
+          
+          HTTP_CODE=$(echo "$HTTP_RES" | tail -n1)
+          RESPONSE=$(echo "$HTTP_RES" | sed '$d')
+
+          if [ "$HTTP_CODE" -eq 200 ]; then
+            MPP_BODY=$(echo "$RESPONSE" | jq -r '.body // ""')
+            echo "## MPP Pre-release: ${{ needs.check-update.outputs.mpp_tag }}" >> $GITHUB_STEP_SUMMARY
+            echo "$MPP_BODY" >> $GITHUB_STEP_SUMMARY
+          fi
+      
+      - name: Download morphe-cli
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p tools
+          HTTP_RES=$(curl -sSL -w "\n%{http_code}" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/MorpheApp/morphe-desktop/releases/latest")
+          
+          HTTP_CODE=$(echo "$HTTP_RES" | tail -n1)
+          RESPONSE=$(echo "$HTTP_RES" | sed '$d')
+
+          if [ "$HTTP_CODE" -ne 200 ]; then
+            echo "Error: GitHub API (morphe-desktop) mengembalikan HTTP $HTTP_CODE"
+            echo "$RESPONSE"
+            exit 1
+          fi
+
+          CLI_URL=$(echo "$RESPONSE" | jq -r '.assets[]? | select(.name | endswith(".jar")) | .browser_download_url' | head -1)
+          
+          if [ -z "$CLI_URL" ] || [ "$CLI_URL" = "null" ]; then
+            echo "Error: Gagal mendapatkan URL download untuk morphe-cli.jar"
+            exit 1
+          fi
+          
+          echo "Downloading morphe-cli dari: $CLI_URL"
+          wget -O tools/morphe-cli.jar "$CLI_URL"
+
+      - name: Download YouTube APK
+        run: |
+          gdown "1vAdIKRRV6vU3HeqHzN5YtaM_izxpneoh" -O youtube.apk --quiet
+      
+      - name: Verify Keystore
+        run: |
+          if [ ! -f "fas.jks" ]; then
+            echo "Error: File fas.jks tidak ditemukan di root repository!"
+            exit 1
+          fi
+          echo "File fas.jks ditemukan di root repository."
+      
+      - name: Patch YouTube
+        run: |
+          java -jar tools/morphe-cli.jar patch \
+            --patches patches/patches.mpp \
+            --striplibs armeabi-v7a \
+            --continue-on-error \
+            --disable "Custom branding" \
+            --keystore fas.jks \
+            --keystore-password "12345678" \
+            --keystore-entry-alias "fas" \
+            --keystore-entry-password "12345678" \
+            youtube.apk \
+            --out youtube-20.26.46-patched.apk
+
+      - name: Upload Patched APK (Artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtube-20.26.46-patched-${{ needs.check-update.outputs.mpp_tag }}
+          path: youtube-20.26.46-patched.apk
+          retention-days: 7
+
+      - name: Cleanup
+        if: always()
+        run: rm -f *.apk *.keystore
