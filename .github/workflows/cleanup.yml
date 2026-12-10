@@ -1,0 +1,24 @@
+name: Cleanup All Runs
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete all workflow runs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          CURRENT_RUN: ${{ github.run_id }}
+        run: |
+          IDS=$(gh api "repos/$REPO/actions/runs" --paginate -q '.workflow_runs[].id')
+          for id in $IDS; do
+            if [ "$id" != "$CURRENT_RUN" ]; then
+              echo "Menghapus run $id..."
+              gh api -X DELETE "repos/$REPO/actions/runs/$id" || true
+            fi
+          done
