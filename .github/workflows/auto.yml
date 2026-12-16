@@ -169,7 +169,7 @@ jobs:
           fi
           echo "File fas.jks ditemukan di root repository."
       
-      - name: Patch YouTube
+      - name: Patch YouTube (armeabi-v7a)
         run: |
           java -jar tools/morphe-cli.jar patch \
             --patches patches/patches.mpp \
@@ -181,7 +181,21 @@ jobs:
             --keystore-entry-alias "fas" \
             --keystore-entry-password "12345678" \
             youtube.apk \
-            --out youtube-20.26.46-patched.apk
+            --out youtube-20.26.46-armeabi-v7a-patched.apk
+
+      - name: Patch YouTube (arm64-v8a)
+        run: |
+          java -jar tools/morphe-cli.jar patch \
+            --patches patches/patches.mpp \
+            --striplibs arm64-v8a \
+            --continue-on-error \
+            --disable "Custom branding" \
+            --keystore fas.jks \
+            --keystore-password "12345678" \
+            --keystore-entry-alias "fas" \
+            --keystore-entry-password "12345678" \
+            youtube.apk \
+            --out youtube-20.26.46-arm64-v8a-patched.apk
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -189,7 +203,9 @@ jobs:
           tag_name: "patch-${{ needs.check-update.outputs.mpp_tag }}"
           name: "YouTube v20.26.46 (MPP ${{ needs.check-update.outputs.mpp_tag }})"
           body_path: changelog.txt
-          files: youtube-20.26.46-patched.apk
+          files: |
+            youtube-20.26.46-armeabi-v7a-patched.apk
+            youtube-20.26.46-arm64-v8a-patched.apk
           draft: false
           prerelease: false
         env:
