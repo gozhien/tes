@@ -110,36 +110,22 @@ jobs:
         run: |
           gdown "1vAdIKRRV6vU3HeqHzN5YtaM_izxpneoh" -O youtube.apk --quiet
 
-      - name: Prepare Signing Key (fas.jks -> .pk8 & .der)
+      - name: Verify Signing Key
         run: |
-          if [ ! -f "fas.jks" ]; then
-            echo "Error: File fas.jks tidak ditemukan di root repository!"
+          if [ ! -f "reseam.pk8" ] || [ ! -f "reseam.der" ]; then
+            echo "Error: File reseam.pk8 atau reseam.der tidak ditemukan di root repository!"
             exit 1
           fi
-
-          keytool -importkeystore \
-            -srckeystore fas.jks \
-            -srcstorepass "12345678" \
-            -srcalias "fas" \
-            -destkeystore fas.p12 \
-            -deststoretype PKCS12 \
-            -deststorepass "12345678" \
-            -noprompt
-
-          openssl pkcs12 -in fas.p12 -nocerts -nodes -passin pass:12345678 | \
-            openssl pkcs8 -topk8 -nocrypt -outform DER -out fas.pk8
-
-          openssl pkcs12 -in fas.p12 -clcerts -nokeys -passin pass:12345678 | \
-            openssl x509 -outform DER -out fas.der
+          echo "File reseam.pk8 dan reseam.der ditemukan."
 
       - name: Patch YouTube (Reseam)
         run: |
           ./tools/reseam patch youtube.apk \
             --bundle patches/reseam-patches.reseam \
             --trust "${{ steps.meta.outputs.public_key }}" \
-            --disable "Change header" \
-            --key fas.pk8 \
-            --cert fas.der \
+            --disable "Custom branding" \
+            --key reseam.pk8 \
+            --cert reseam.der \
             --output youtube-20.26.46-patched.apk
 
       - name: Upload Patched APK to Artifact
@@ -154,4 +140,4 @@ jobs:
 
       - name: Cleanup
         if: always()
-        run: rm -f *.apk *.p12 *.pk8 *.der changelog.txt
+        run: rm -f *.apk changelog.txt
