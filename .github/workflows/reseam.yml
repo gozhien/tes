@@ -55,20 +55,41 @@ jobs:
             exit 1
           fi
 
-          # Ambil public_key dari patches.json untuk verifikasi --trust
-          PATCHES_JSON_URL=$(echo "$RESPONSE" | jq -r '.assets[]? | select(.name == "patches.json") | .browser_download_url' | head -1)
-          if [ -n "$PATCHES_JSON_URL" ] && [ "$PATCHES_JSON_URL" != "null" ]; then
-            PUBLIC_KEY=$(curl -sSL "$PATCHES_JSON_URL" | jq -r '.public_key // ""')
-          else
-            PUBLIC_KEY=$(curl -sSL "https://api.reseam.app/patches.json" | jq -r '.public_key // ""')
+          PUBLIC_KEY=""
+
+          # 1. Ambil dari endpoint resmi Reseam API (/v1/patches/keys)
+          KEYS_RES=$(curl -fsSL "https://api.reseam.app/v1/patches/keys" 2>/dev/null || true)
+          if [ -n "$KEYS_RES" ]; then
+            PUBLIC_KEY=$(echo "$KEYS_RES" | jq -r '.public_key // empty' 2>/dev/null || true)
           fi
 
-          if [ -z "$PUBLIC_KEY" ] || [ "$PUBLIC_KEY" = "null" ]; then
+          # 2. Fallback: ambil dari asset patches.json pada rilis GitHub Reseam/patches
+          if [ -z "$PUBLIC_KEY" ]; then
+            PATCHES_JSON_URL=$(echo "$RESPONSE" | jq -r '.assets[]? | select(.name == "patches.json") | .browser_download_url' | head -1)
+            if [ -n "$PATCHES_JSON_URL" ] && [ "$PATCHES_JSON_URL" != "null" ]; then
+              PATCHES_JSON=$(curl -fsSL "$PATCHES_JSON_URL" 2>/dev/null || true)
+              if [ -n "$PATCHES_JSON" ]; then
+                PUBLIC_KEY=$(echo "$PATCHES_JSON" | jq -r '.public_key // .bundle.public_key // .bundle.signer // .signer // .key // empty' 2>/dev/null || true)
+              fi
+            fi
+          fi
+
+          # 3. Fallback tambahan: endpoint /v1/patches
+          if [ -z "$PUBLIC_KEY" ]; then
+            V1_PATCHES=$(curl -fsSL "https://api.reseam.app/v1/patches" 2>/dev/null || true)
+            if [ -n "$V1_PATCHES" ]; then
+              PUBLIC_KEY=$(echo "$V1_PATCHES" | jq -r '.bundle.public_key // .bundle.signer // .public_key // empty' 2>/dev/null || true)
+            fi
+          fi
+
+          if [ -z "$PUBLIC_KEY" ]; then
             echo "Error: Gagal mengambil public_key untuk bundle Reseam."
+            echo "Debug KEYS_RES: $KEYS_RES"
+            echo "Debug PATCHES_JSON_URL: $PATCHES_JSON_URL"
             exit 1
           fi
 
-          echo "Mengunduh Reseam Patches ($PATCH_TAG)..."
+          echo "Public key ditemukan. Mengunduh Reseam Patches ($PATCH_TAG)..."
           wget -O patches/reseam-patches.reseam "$PATCHES_URL"
           echo "$RESPONSE" | jq -r '.body // ""' > changelog.txt
 
