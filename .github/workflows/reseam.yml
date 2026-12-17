@@ -26,81 +26,11 @@ jobs:
       - name: Install gdown
         run: pip install gdown
 
-      - name: Download Reseam Patches & Fetch Changelog
-        id: meta
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p tools patches
-
-          HTTP_RES=$(curl -sSL -w "\n%{http_code}" \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/Reseam/patches/releases/latest")
-
-          HTTP_CODE=$(echo "$HTTP_RES" | tail -n1)
-          RESPONSE=$(echo "$HTTP_RES" | sed '$d')
-
-          if [ "$HTTP_CODE" -ne 200 ]; then
-            echo "Error: GitHub API (Reseam/patches) mengembalikan HTTP $HTTP_CODE"
-            echo "$RESPONSE"
-            exit 1
-          fi
-
-          PATCH_TAG=$(echo "$RESPONSE" | jq -r '.tag_name')
-          PATCHES_URL=$(echo "$RESPONSE" | jq -r '.assets[]? | select(.name | endswith(".reseam")) | .browser_download_url' | head -1)
-
-          if [ -z "$PATCH_TAG" ] || [ "$PATCH_TAG" = "null" ] || [ -z "$PATCHES_URL" ] || [ "$PATCHES_URL" = "null" ]; then
-            echo "Error: Gagal mengambil tag atau file .reseam dari rilis terbaru."
-            exit 1
-          fi
-
-          PUBLIC_KEY=""
-
-          # 1. Ambil dari endpoint resmi Reseam API (/v1/patches/keys)
-          KEYS_RES=$(curl -fsSL "https://api.reseam.app/v1/patches/keys" 2>/dev/null || true)
-          if [ -n "$KEYS_RES" ]; then
-            PUBLIC_KEY=$(echo "$KEYS_RES" | jq -r '.public_key // empty' 2>/dev/null || true)
-          fi
-
-          # 2. Fallback: ambil dari asset patches.json pada rilis GitHub Reseam/patches
-          if [ -z "$PUBLIC_KEY" ]; then
-            PATCHES_JSON_URL=$(echo "$RESPONSE" | jq -r '.assets[]? | select(.name == "patches.json") | .browser_download_url' | head -1)
-            if [ -n "$PATCHES_JSON_URL" ] && [ "$PATCHES_JSON_URL" != "null" ]; then
-              PATCHES_JSON=$(curl -fsSL "$PATCHES_JSON_URL" 2>/dev/null || true)
-              if [ -n "$PATCHES_JSON" ]; then
-                PUBLIC_KEY=$(echo "$PATCHES_JSON" | jq -r '.public_key // .bundle.public_key // .bundle.signer // .signer // .key // empty' 2>/dev/null || true)
-              fi
-            fi
-          fi
-
-          # 3. Fallback tambahan: endpoint /v1/patches
-          if [ -z "$PUBLIC_KEY" ]; then
-            V1_PATCHES=$(curl -fsSL "https://api.reseam.app/v1/patches" 2>/dev/null || true)
-            if [ -n "$V1_PATCHES" ]; then
-              PUBLIC_KEY=$(echo "$V1_PATCHES" | jq -r '.bundle.public_key // .bundle.signer // .public_key // empty' 2>/dev/null || true)
-            fi
-          fi
-
-          if [ -z "$PUBLIC_KEY" ]; then
-            echo "Error: Gagal mengambil public_key untuk bundle Reseam."
-            echo "Debug KEYS_RES: $KEYS_RES"
-            echo "Debug PATCHES_JSON_URL: $PATCHES_JSON_URL"
-            exit 1
-          fi
-
-          echo "Public key ditemukan. Mengunduh Reseam Patches ($PATCH_TAG)..."
-          wget -O patches/reseam-patches.reseam "$PATCHES_URL"
-          echo "$RESPONSE" | jq -r '.body // ""' > changelog.txt
-
-          echo "patch_tag=${PATCH_TAG}" >> $GITHUB_OUTPUT
-          echo "public_key=${PUBLIC_KEY}" >> $GITHUB_OUTPUT
-
       - name: Download reseam CLI
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p tools
+          mkdir -p tools patches
           HTTP_RES=$(curl -sSL -w "\n%{http_code}" \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
@@ -127,6 +57,73 @@ jobs:
           chmod +x tools/reseam
           ./tools/reseam --version
 
+      - name: Download Reseam Patches, Public Key & Changelog
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          HTTP_RES=$(curl -sSL -w "\n%{http_code}" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/Reseam/patches/releases/latest")
+
+          HTTP_CODE=$(echo "$HTTP_RES" | tail -n1)
+          RESPONSE=$(echo "$HTTP_RES" | sed '$d')
+
+          if [ "$HTTP_CODE" -ne 200 ]; then
+            echo "Error: GitHub API (Reseam/patches) mengembalikan HTTP $HTTP_CODE"
+            echo "$RESPONSE"
+            exit 1
+          fi
+
+          PATCH_TAG=$(echo "$RESPONSE" | jq -r '.tag_name')
+          PATCHES_URL=$(echo "$RESPONSE" | jq -r '.assets[]? | select(.name | endswith(".reseam")) | .browser_download_url' | head -1)
+
+          if [ -z "$PATCH_TAG" ] || [ "$PATCH_TAG" = "null" ] || [ -z "$PATCHES_URL" ] || [ "$PATCHES_URL" = "null" ]; then
+            echo "Error: Gagal mengambil tag atau file .reseam dari rilis terbaru."
+            exit 1
+          fi
+
+          echo "Mengunduh Reseam Patches ($PATCH_TAG)..."
+          wget -O patches/reseam-patches.reseam "$PATCHES_URL"
+          echo "$RESPONSE" | jq -r '.body // ""' > changelog.txt
+
+          PUBLIC_KEY=""
+
+          # 1. Coba dari endpoint resmi Reseam API (/v1/patches/keys)
+          KEYS_RES=$(curl -fsSL "https://api.reseam.app/v1/patches/keys" 2>/dev/null || true)
+          if [ -n "$KEYS_RES" ]; then
+            PUBLIC_KEY=$(echo "$KEYS_RES" | jq -r '.public_key // empty' 2>/dev/null || true)
+          fi
+
+          # 2. Fallback: ambil dari asset patches.json pada rilis GitHub
+          if [ -z "$PUBLIC_KEY" ]; then
+            PATCHES_JSON_URL=$(echo "$RESPONSE" | jq -r '.assets[]? | select(.name == "patches.json") | .browser_download_url' | head -1)
+            if [ -n "$PATCHES_JSON_URL" ] && [ "$PATCHES_JSON_URL" != "null" ]; then
+              PATCHES_JSON=$(curl -fsSL "$PATCHES_JSON_URL" 2>/dev/null || true)
+              if [ -n "$PATCHES_JSON" ]; then
+                PUBLIC_KEY=$(echo "$PATCHES_JSON" | jq -r '.public_key // .bundle.public_key // .bundle.signer // .signer // .key // empty' 2>/dev/null || true)
+              fi
+            fi
+          fi
+
+          # 3. Fallback lokal: baca langsung dari metadata bundle pakai reseam bundle list
+          if [ -z "$PUBLIC_KEY" ]; then
+            BUNDLE_INFO=$(./tools/reseam bundle list patches/reseam-patches.reseam 2>&1 || true)
+            PUBLIC_KEY=$(echo "$BUNDLE_INFO" | grep -oE '[0-9a-fA-F]{64}' | head -1 || true)
+          fi
+
+          if [ -z "$PUBLIC_KEY" ]; then
+            echo "Error: Gagal mengambil public_key untuk bundle Reseam."
+            echo "=== Output reseam bundle list ==="
+            ./tools/reseam bundle list patches/reseam-patches.reseam || true
+            exit 1
+          fi
+
+          echo "Public key ditemukan: $PUBLIC_KEY"
+          echo "patch_tag=${PATCH_TAG}" >> $GITHUB_OUTPUT
+          echo "public_key=${PUBLIC_KEY}" >> $GITHUB_OUTPUT
+
       - name: Download YouTube APK
         run: |
           gdown "1vAdIKRRV6vU3HeqHzN5YtaM_izxpneoh" -O youtube.apk --quiet
@@ -139,22 +136,41 @@ jobs:
           fi
           echo "File reseam.pk8 dan reseam.der ditemukan."
 
-      - name: Patch YouTube (Reseam)
+      - name: Patch YouTube (armeabi-v7a)
+        env:
+          RESEAM_JVM_HEAP: 2g
         run: |
           ./tools/reseam patch youtube.apk \
             --bundle patches/reseam-patches.reseam \
             --trust "${{ steps.meta.outputs.public_key }}" \
+            --abi armeabi-v7a \
+            --leave-out-failed \
             --disable "Custom branding" \
             --key reseam.pk8 \
             --cert reseam.der \
-            --output youtube-20.26.46-patched.apk
+            --output youtube-20.26.46-armeabi-v7a-patched.apk
 
-      - name: Upload Patched APK to Artifact
+      - name: Patch YouTube (arm64-v8a)
+        env:
+          RESEAM_JVM_HEAP: 2g
+        run: |
+          ./tools/reseam patch youtube.apk \
+            --bundle patches/reseam-patches.reseam \
+            --trust "${{ steps.meta.outputs.public_key }}" \
+            --abi arm64-v8a \
+            --leave-out-failed \
+            --disable "Custom branding" \
+            --key reseam.pk8 \
+            --cert reseam.der \
+            --output youtube-20.26.46-arm64-v8a-patched.apk
+
+      - name: Upload Patched APKs to Artifact
         uses: actions/upload-artifact@v4
         with:
           name: youtube-20.26.46-reseam-${{ steps.meta.outputs.patch_tag }}
           path: |
-            youtube-20.26.46-patched.apk
+            youtube-20.26.46-armeabi-v7a-patched.apk
+            youtube-20.26.46-arm64-v8a-patched.apk
             changelog.txt
           retention-days: 7
           if-no-files-found: error
