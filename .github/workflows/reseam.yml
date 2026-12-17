@@ -1,4 +1,4 @@
-name: Manual Run Patch YouTube v20.26.46 (Reseam Artifact)
+name: Manual Run Patch YouTube v20.26.46 (Reseam 3 Artifacts)
 
 on:
   workflow_dispatch:
@@ -57,7 +57,7 @@ jobs:
           chmod +x tools/reseam
           ./tools/reseam --version
 
-      - name: Download Reseam Patches, Public Key & Changelog
+      - name: Download Reseam Patches & Public Key
         id: meta
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -86,7 +86,9 @@ jobs:
 
           echo "Mengunduh Reseam Patches ($PATCH_TAG)..."
           wget -O patches/reseam-patches.reseam "$PATCHES_URL"
-          echo "$RESPONSE" | jq -r '.body // ""' > changelog.txt
+
+          echo "=== CHANGELOG $PATCH_TAG ==="
+          echo "$RESPONSE" | jq -r '.body // ""'
 
           PUBLIC_KEY=""
 
@@ -115,7 +117,6 @@ jobs:
 
           if [ -z "$PUBLIC_KEY" ]; then
             echo "Error: Gagal mengambil public_key untuk bundle Reseam."
-            echo "=== Output reseam bundle list ==="
             ./tools/reseam bundle list patches/reseam-patches.reseam || true
             exit 1
           fi
@@ -135,6 +136,19 @@ jobs:
             exit 1
           fi
           echo "File reseam.pk8 dan reseam.der ditemukan."
+
+      - name: Patch YouTube (Universal)
+        env:
+          RESEAM_JVM_HEAP: 2g
+        run: |
+          ./tools/reseam patch youtube.apk \
+            --bundle patches/reseam-patches.reseam \
+            --trust "${{ steps.meta.outputs.public_key }}" \
+            --leave-out-failed \
+            --disable "Custom branding" \
+            --key reseam.pk8 \
+            --cert reseam.der \
+            --output youtube-20.26.46-universal-patched.apk
 
       - name: Patch YouTube (armeabi-v7a)
         env:
@@ -164,17 +178,33 @@ jobs:
             --cert reseam.der \
             --output youtube-20.26.46-arm64-v8a-patched.apk
 
-      - name: Upload Patched APKs to Artifact
+      - name: Check Output Sizes
+        run: ls -lh *-patched.apk
+
+      - name: Upload Artifact (Universal)
         uses: actions/upload-artifact@v4
         with:
-          name: youtube-20.26.46-reseam-${{ steps.meta.outputs.patch_tag }}
-          path: |
-            youtube-20.26.46-armeabi-v7a-patched.apk
-            youtube-20.26.46-arm64-v8a-patched.apk
-            changelog.txt
+          name: youtube-20.26.46-universal-reseam-${{ steps.meta.outputs.patch_tag }}
+          path: youtube-20.26.46-universal-patched.apk
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload Artifact (armeabi-v7a)
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtube-20.26.46-armeabi-v7a-reseam-${{ steps.meta.outputs.patch_tag }}
+          path: youtube-20.26.46-armeabi-v7a-patched.apk
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload Artifact (arm64-v8a)
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtube-20.26.46-arm64-v8a-reseam-${{ steps.meta.outputs.patch_tag }}
+          path: youtube-20.26.46-arm64-v8a-patched.apk
           retention-days: 7
           if-no-files-found: error
 
       - name: Cleanup
         if: always()
-        run: rm -f *.apk changelog.txt
+        run: rm -f *.apk
