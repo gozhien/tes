@@ -157,10 +157,10 @@ jobs:
 
       - name: Download CapCut APK
         env:
-          # TODO: isi ID file Google Drive untuk APK CapCut v20.7.0 (20701600) di sini.
+          # ID file Google Drive untuk APK CapCut v20.7.0 (20701600).
           GDOWN_ID: "1ga3Sxv9AF1zMVhoAUEvGJXhGsHt07B3F"
         run: |
-          if [ -z "$GDOWN_ID" ] || [ "$GDOWN_ID" = "1ga3Sxv9AF1zMVhoAUEvGJXhGsHt07B3F" ]; then
+          if [ -z "$GDOWN_ID" ] || [ "$GDOWN_ID" = "ISI_ID_FILE_GDOWN_APK_CAPCUT_DI_SINI" ]; then
             echo "Error: GDOWN_ID belum diisi. Isi ID file Google Drive APK CapCut di step 'Download CapCut APK'."
             exit 1
           fi
