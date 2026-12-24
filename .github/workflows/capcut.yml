@@ -1,0 +1,251 @@
+name: Manual Run Patch CapCut v20.7.0 (Reseam 3 Artifacts)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  patch-capcut:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.10'
+
+      - name: Install gdown
+        run: pip install gdown
+
+      - name: Download reseam CLI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p tools patches
+
+          HTTP_RES=$(curl -sSL -w "\n%{http_code}" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/Reseam/reseam/releases/latest")
+
+          HTTP_CODE=$(echo "$HTTP_RES" | tail -n1)
+          RESPONSE=$(echo "$HTTP_RES" | sed '$d')
+
+          if [ "$HTTP_CODE" -ne 200 ]; then
+            echo "Error: GitHub API (Reseam/reseam) mengembalikan HTTP $HTTP_CODE"
+            echo "$RESPONSE"
+            exit 1
+          fi
+
+          CLI_URL=$(echo "$RESPONSE" | jq -r '.assets[]? | select(.name == "reseam-linux-x64") | .browser_download_url' | head -1)
+
+          if [ -z "$CLI_URL" ] || [ "$CLI_URL" = "null" ]; then
+            echo "Error: Gagal mendapatkan URL download untuk reseam-linux-x64"
+            exit 1
+          fi
+
+          echo "Downloading reseam CLI dari: $CLI_URL"
+          wget -O tools/reseam "$CLI_URL"
+          chmod +x tools/reseam
+          ./tools/reseam --version
+
+      - name: Download MadKarma Patches, Identity Crisis & Public Key
+        id: meta
+        run: |
+          # --- madkarma-patches (rilis terbaru, Forgejo git.reseam.app) ---
+          HTTP_RES=$(curl -sSL -w "\n%{http_code}" \
+            "https://git.reseam.app/api/v1/repos/reseam-community/madkarma-patches/releases/latest")
+
+          HTTP_CODE=$(echo "$HTTP_RES" | tail -n1)
+          RESPONSE=$(echo "$HTTP_RES" | sed '$d')
+
+          if [ "$HTTP_CODE" -ne 200 ]; then
+            echo "Error: Forgejo API (madkarma-patches) mengembalikan HTTP $HTTP_CODE"
+            echo "$RESPONSE"
+            exit 1
+          fi
+
+          PATCH_TAG=$(echo "$RESPONSE" | jq -r '.tag_name')
+          PATCHES_URL=$(echo "$RESPONSE" | jq -r '.assets[]? | select(.name == "madkarma-patches.reseam") | .browser_download_url' | head -1)
+          PATCHES_JSON_URL=$(echo "$RESPONSE" | jq -r '.assets[]? | select(.name == "patches.json") | .browser_download_url' | head -1)
+
+          if [ -z "$PATCH_TAG" ] || [ "$PATCH_TAG" = "null" ] || [ -z "$PATCHES_URL" ] || [ "$PATCHES_URL" = "null" ]; then
+            echo "Error: Gagal mengambil tag atau file .reseam dari rilis terbaru madkarma-patches."
+            exit 1
+          fi
+
+          echo "Mengunduh MadKarma Patches ($PATCH_TAG)..."
+          wget -O patches/madkarma-patches.reseam "$PATCHES_URL"
+
+          echo "=== CHANGELOG $PATCH_TAG ==="
+          echo "$RESPONSE" | jq -r '.body // ""'
+
+          # Public key signer dari patches.json (.bundle.public_key)
+          PUBLIC_KEY=""
+          if [ -n "$PATCHES_JSON_URL" ] && [ "$PATCHES_JSON_URL" != "null" ]; then
+            PUBLIC_KEY=$(curl -fsSL "$PATCHES_JSON_URL" | jq -r '.bundle.public_key // empty')
+          fi
+
+          # Fallback: baca signer langsung dari metadata bundle
+          if [ -z "$PUBLIC_KEY" ]; then
+            PUBLIC_KEY=$(./tools/reseam bundle list patches/madkarma-patches.reseam 2>&1 | grep -oE 'signer: [0-9a-fA-F]{64}' | grep -oE '[0-9a-fA-F]{64}' | head -1 || true)
+          fi
+
+          if [ -z "$PUBLIC_KEY" ]; then
+            echo "Error: Gagal mengambil public_key untuk bundle madkarma-patches."
+            ./tools/reseam bundle list patches/madkarma-patches.reseam || true
+            exit 1
+          fi
+
+          echo "Public key madkarma-patches ditemukan: $PUBLIC_KEY"
+
+          # --- identity-crisis (dependensi patch CapCut, rilis terbaru) ---
+          HTTP_RES=$(curl -sSL -w "\n%{http_code}" \
+            "https://git.reseam.app/api/v1/repos/reseam-community/identity-crisis/releases/latest")
+
+          HTTP_CODE=$(echo "$HTTP_RES" | tail -n1)
+          RESPONSE=$(echo "$HTTP_RES" | sed '$d')
+
+          if [ "$HTTP_CODE" -ne 200 ]; then
+            echo "Error: Forgejo API (identity-crisis) mengembalikan HTTP $HTTP_CODE"
+            echo "$RESPONSE"
+            exit 1
+          fi
+
+          IDENTITY_TAG=$(echo "$RESPONSE" | jq -r '.tag_name')
+          IDENTITY_URL=$(echo "$RESPONSE" | jq -r '.assets[]? | select(.name == "identity-crisis.reseam") | .browser_download_url' | head -1)
+          IDENTITY_JSON_URL=$(echo "$RESPONSE" | jq -r '.assets[]? | select(.name == "patches.json") | .browser_download_url' | head -1)
+
+          if [ -z "$IDENTITY_TAG" ] || [ "$IDENTITY_TAG" = "null" ] || [ -z "$IDENTITY_URL" ] || [ "$IDENTITY_URL" = "null" ]; then
+            echo "Error: Gagal mengambil tag atau file .reseam dari rilis terbaru identity-crisis."
+            exit 1
+          fi
+
+          echo "Mengunduh Identity Crisis ($IDENTITY_TAG)..."
+          wget -O patches/identity-crisis.reseam "$IDENTITY_URL"
+
+          IDENTITY_PUBLIC_KEY=""
+          if [ -n "$IDENTITY_JSON_URL" ] && [ "$IDENTITY_JSON_URL" != "null" ]; then
+            IDENTITY_PUBLIC_KEY=$(curl -fsSL "$IDENTITY_JSON_URL" | jq -r '.bundle.public_key // empty')
+          fi
+
+          if [ -z "$IDENTITY_PUBLIC_KEY" ]; then
+            IDENTITY_PUBLIC_KEY=$(./tools/reseam bundle list patches/identity-crisis.reseam 2>&1 | grep -oE 'signer: [0-9a-fA-F]{64}' | grep -oE '[0-9a-fA-F]{64}' | head -1 || true)
+          fi
+
+          if [ -z "$IDENTITY_PUBLIC_KEY" ]; then
+            echo "Error: Gagal mengambil public_key untuk bundle identity-crisis."
+            ./tools/reseam bundle list patches/identity-crisis.reseam || true
+            exit 1
+          fi
+
+          echo "Public key identity-crisis ditemukan: $IDENTITY_PUBLIC_KEY"
+
+          echo "patch_tag=${PATCH_TAG}" >> $GITHUB_OUTPUT
+          echo "public_key=${PUBLIC_KEY}" >> $GITHUB_OUTPUT
+          echo "identity_tag=${IDENTITY_TAG}" >> $GITHUB_OUTPUT
+          echo "identity_public_key=${IDENTITY_PUBLIC_KEY}" >> $GITHUB_OUTPUT
+
+      - name: Download CapCut APK
+        env:
+          # TODO: isi ID file Google Drive untuk APK CapCut v20.7.0 (20701600) di sini.
+          GDOWN_ID: "1ga3Sxv9AF1zMVhoAUEvGJXhGsHt07B3F"
+        run: |
+          if [ -z "$GDOWN_ID" ] || [ "$GDOWN_ID" = "1ga3Sxv9AF1zMVhoAUEvGJXhGsHt07B3F" ]; then
+            echo "Error: GDOWN_ID belum diisi. Isi ID file Google Drive APK CapCut di step 'Download CapCut APK'."
+            exit 1
+          fi
+          gdown "$GDOWN_ID" -O capcut.apk --quiet
+          ./tools/reseam info capcut.apk
+
+      - name: Verify Signing Key
+        run: |
+          if [ ! -f "reseam.pk8" ] || [ ! -f "reseam.der" ]; then
+            echo "Error: File reseam.pk8 atau reseam.der tidak ditemukan di root repository!"
+            exit 1
+          fi
+          echo "File reseam.pk8 dan reseam.der ditemukan."
+
+      - name: Patch CapCut (Universal)
+        env:
+          RESEAM_JVM_HEAP: 2g
+        run: |
+          ./tools/reseam patch capcut.apk \
+            --bundle patches/madkarma-patches.reseam \
+            --bundle patches/identity-crisis.reseam \
+            --trust "${{ steps.meta.outputs.public_key }}" \
+            --trust "${{ steps.meta.outputs.identity_public_key }}" \
+            --leave-out-failed \
+            --key reseam.pk8 \
+            --cert reseam.der \
+            --output capcut-20.7.0-universal-patched.apk
+
+      - name: Patch CapCut (armeabi-v7a)
+        env:
+          RESEAM_JVM_HEAP: 2g
+        run: |
+          ./tools/reseam patch capcut.apk \
+            --bundle patches/madkarma-patches.reseam \
+            --bundle patches/identity-crisis.reseam \
+            --trust "${{ steps.meta.outputs.public_key }}" \
+            --trust "${{ steps.meta.outputs.identity_public_key }}" \
+            --abi armeabi-v7a \
+            --leave-out-failed \
+            --key reseam.pk8 \
+            --cert reseam.der \
+            --output capcut-20.7.0-armeabi-v7a-patched.apk
+
+      - name: Patch CapCut (arm64-v8a)
+        env:
+          RESEAM_JVM_HEAP: 2g
+        run: |
+          ./tools/reseam patch capcut.apk \
+            --bundle patches/madkarma-patches.reseam \
+            --bundle patches/identity-crisis.reseam \
+            --trust "${{ steps.meta.outputs.public_key }}" \
+            --trust "${{ steps.meta.outputs.identity_public_key }}" \
+            --abi arm64-v8a \
+            --leave-out-failed \
+            --key reseam.pk8 \
+            --cert reseam.der \
+            --output capcut-20.7.0-arm64-v8a-patched.apk
+
+      - name: Check Output Sizes
+        run: ls -lh *-patched.apk
+
+      - name: Upload Artifact (Universal)
+        uses: actions/upload-artifact@v4
+        with:
+          name: capcut-20.7.0-universal-reseam-${{ steps.meta.outputs.patch_tag }}
+          path: capcut-20.7.0-universal-patched.apk
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload Artifact (armeabi-v7a)
+        uses: actions/upload-artifact@v4
+        with:
+          name: capcut-20.7.0-armeabi-v7a-reseam-${{ steps.meta.outputs.patch_tag }}
+          path: capcut-20.7.0-armeabi-v7a-patched.apk
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload Artifact (arm64-v8a)
+        uses: actions/upload-artifact@v4
+        with:
+          name: capcut-20.7.0-arm64-v8a-reseam-${{ steps.meta.outputs.patch_tag }}
+          path: capcut-20.7.0-arm64-v8a-patched.apk
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Cleanup
+        if: always()
+        run: rm -f *.apk
